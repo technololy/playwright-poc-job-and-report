@@ -12,7 +12,15 @@ public class SetOfMarkStrategy : IPerceptionStrategy
     {
         // 1. Inject JavaScript to draw bounding boxes and assign IDs
         string script = @"() => {
-            const elements = document.querySelectorAll('a, button, input, select, textarea, [role=button], [role=link]');
+            const allNodes = Array.from(document.querySelectorAll('*'));
+            const elements = allNodes.filter(el => {
+                const tagName = el.tagName.toLowerCase();
+                const isInteractiveTag = ['a', 'button', 'input', 'select', 'textarea'].includes(tagName);
+                const hasInteractiveRole = el.getAttribute('role') === 'button' || el.getAttribute('role') === 'link';
+                const isPointer = window.getComputedStyle(el).cursor === 'pointer';
+                const hasOnClick = el.hasAttribute('onclick');
+                return isInteractiveTag || hasInteractiveRole || isPointer || hasOnClick;
+            });
             const map = {};
             let id = 1;
             elements.forEach(el => {
@@ -45,7 +53,13 @@ public class SetOfMarkStrategy : IPerceptionStrategy
                     
                     document.body.appendChild(overlay);
                     
-                    map[id] = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+                    let text = el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+                    if (typeof text === 'string') text = text.substring(0, 50).trim();
+                    map[id] = { 
+                        x: Math.round(rect.left + rect.width / 2), 
+                        y: Math.round(rect.top + rect.height / 2),
+                        text: text
+                    };
                     id++;
                 }
             });
@@ -55,6 +69,8 @@ public class SetOfMarkStrategy : IPerceptionStrategy
         var jsonResult = await page.EvaluateAsync<string>(script);
         
         var coordinateMap = new Dictionary<int, (int X, int Y)>();
+        var textMappingLines = new List<string>();
+        
         if (!string.IsNullOrEmpty(jsonResult))
         {
             using var doc = JsonDocument.Parse(jsonResult);
@@ -65,9 +81,19 @@ public class SetOfMarkStrategy : IPerceptionStrategy
                     int x = prop.Value.GetProperty("x").GetInt32();
                     int y = prop.Value.GetProperty("y").GetInt32();
                     coordinateMap[elementId] = (x, y);
+
+                    string text = prop.Value.TryGetProperty("text", out var textProp) ? textProp.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(text))
+                    {
+                        textMappingLines.Add($"[{elementId}]: \"{text.Replace("\n", " ").Replace("\r", " ")}\"");
+                    }
                 }
             }
         }
+
+        // Extremely strict truncation for local models with tiny context windows
+        var safeTextMappingLines = textMappingLines.Take(40).ToList();
+        if (textMappingLines.Count > 40) safeTextMappingLines.Add("...[TRUNCATED TO SAVE CONTEXT]");
 
         // 2. Take the screenshot with the bounding boxes visible
         var screenshotBytes = await page.ScreenshotAsync(new PageScreenshotOptions 
@@ -96,7 +122,11 @@ Respond STRICTLY in JSON format with the following schema:
 }
 If you need to interact with an element, provide its exact integer 'elementId'. Do NOT provide x and y coordinates.
 If the form is submitted and the process is done, return status: 'complete'.
-If you are stuck (e.g. captcha, unknown field), return status: 'stuck'.";
+If you are stuck (e.g. captcha, unknown field), return status: 'stuck'.
+
+--- TEXT MAPPING CHEAT SHEET ---
+Use this mapping to know exactly what text belongs to which element ID:
+" + string.Join("\n", safeTextMappingLines);
 
         return new PerceptionResult
         {

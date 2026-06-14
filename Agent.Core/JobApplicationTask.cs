@@ -42,28 +42,68 @@ public class JobApplicationTask : IAutomationTask
         bool isComplete = false;
         int maxSteps = 15;
         int stepCount = 0;
+        string pendingUserInstruction = "";
+        string lastActionRecord = "";
+        int duplicateActionCount = 0;
 
         while (!isComplete && stepCount < maxSteps)
         {
             stepCount++;
             
+            if (page.Context.Pages.Count > 0)
+            {
+                page = page.Context.Pages[^1];
+                await page.BringToFrontAsync();
+            }
+            
             // 1. Perceive the page (Screenshot + optional JS injection like Set-of-Mark)
-            var perception = await _perceptionStrategy.PerceiveAsync(page);
+            PerceptionResult perception;
+            try 
+            {
+                perception = await _perceptionStrategy.PerceiveAsync(page);
+            }
+            catch (Microsoft.Playwright.PlaywrightException ex) when (ex.Message.Contains("Execution context was destroyed"))
+            {
+                Console.WriteLine("[JobApplicationTask] Navigation detected during perception. Waiting for page to load and retrying...");
+                await Task.Delay(2000);
+                continue;
+            }
 
             // 2. Build the System Prompt
             string autoConsentInstruction = payload.AutoConsentCookies 
-                ? "If you see a cookie consent, privacy policy, or GDPR banner, you must always choose the action to 'Agree', 'Accept All', or close it to proceed to the main content.\n" 
+                ? "If you see a cookie consent, privacy policy, or GDPR banner, you must click the 'Agree', 'Accept', 'Accept All' or similarly worded button by returning action: 'click' and its corresponding elementId.\n" 
                 : "";
 
-            string systemPrompt = $@"You are an AI job application assistant navigating a web page.
-Analyze the screenshot and decide the next action to progress the job application.
-{autoConsentInstruction}
+            string customUserInstructions = !string.IsNullOrWhiteSpace(payload.CustomInstructions)
+                ? $"\n--- USER CUSTOM INSTRUCTIONS (OBEY THESE STRICTLY) ---\n{payload.CustomInstructions}\n-----------------------------------------------------\n"
+                : "";
+
+            string manualInstructionInjection = !string.IsNullOrWhiteSpace(pendingUserInstruction)
+                ? $"\n[URGENT MANUAL OVERRIDE FROM USER]: {pendingUserInstruction}\nYou MUST obey this instruction in your next action.\n"
+                : "";
+
+            string safeCvText = cvText.Length > 3000 ? cvText.Substring(0, 3000) + "\n...[TRUNCATED FOR LENGTH]" : cvText;
+
+            string systemPrompt = $@"You are an autonomous AI web agent applying for a job on behalf of the user.
+Your goal is to navigate the page, fill out the job application using the provided CV, and submit it.
+You must return your response STRICTLY as a JSON object matching the requested schema.
+
+THE GOLDEN RULES OF YOUR TASK:
+1. On every page, your primary objective is to look for links to specific job details or job postings. Click the job details link, and then look for the button to 'Apply' or something similar to that particular job.
+2. Different websites present this differently, but you must always drill down into a specific job posting before applying.
+3. If you encounter a login wall, you must try to bypass it (e.g. 'Apply as Guest', or navigate back). If there is absolutely no bypass and login is mandatory, you must return status 'stuck' and trigger the user to enter the login details themselves, then tell you when to continue with the RequestUserIntervention.
+4. Never actively search for a login page or click 'Sign In' unless it is a mandatory wall.
+{autoConsentInstruction}{customUserInstructions}{manualInstructionInjection}
+Perception Strategy Information:
+{perception.SystemPromptAdditions}
+
 Here is the applicant's CV/Resume text to use for filling out forms:
 --- CV START ---
-{cvText}
---- CV END ---
+{safeCvText}
+--- CV END ---";
 
-{perception.SystemPromptAdditions}";
+            // Clear it so it only applies once
+            pendingUserInstruction = "";
 
             // 3. Ask the LLM
             string aiResponseRaw = await llmProvider.AnalyzeScreenAsync(systemPrompt, perception.Base64Screenshot);
@@ -92,8 +132,9 @@ Here is the applicant's CV/Resume text to use for filling out forms:
                 
                 if (status == "stuck")
                 {
-                    string userResponse = await onUserInterventionNeeded($"I am stuck. Reasoning: {reasoning}. What should I do?");
+                    string userResponse = await onUserInterventionNeeded($"I am stuck. Reasoning: {reasoning}. What should I do? (If manual login needed, log in on the browser and click continue).");
                     Console.WriteLine($"[JobApplicationTask] User replied with: {userResponse}");
+                    pendingUserInstruction = userResponse;
                     // Wait a moment in case the user manually fixed the page, then continue the loop.
                     await Task.Delay(2000);
                     continue;
@@ -101,6 +142,33 @@ Here is the applicant's CV/Resume text to use for filling out forms:
 
                 string action = root.GetProperty("action").GetString() ?? "none";
                 string textToFill = root.TryGetProperty("textToFill", out var textProp) ? textProp.GetString() : "";
+
+                string currentActionRecord = $"{action}_{textToFill}";
+                if (root.TryGetProperty("elementId", out var idProp) && idProp.TryGetInt32(out int elId))
+                {
+                    currentActionRecord += $"_{elId}";
+                }
+                
+                if (currentActionRecord == lastActionRecord && action != "none")
+                {
+                    duplicateActionCount++;
+                }
+                else
+                {
+                    lastActionRecord = currentActionRecord;
+                    duplicateActionCount = 0;
+                }
+
+                if (duplicateActionCount >= 3)
+                {
+                    Console.WriteLine("[Warning] AI is caught in a loop. Forcing STUCK status.");
+                    string userResponse = await onUserInterventionNeeded("I am caught in a loop. I tried the exact same action 3 times and nothing changed. What should I do?");
+                    Console.WriteLine($"[JobApplicationTask] User replied with: {userResponse}");
+                    pendingUserInstruction = userResponse;
+                    duplicateActionCount = 0;
+                    await Task.Delay(2000);
+                    continue;
+                }
 
                 if (action == "click" || action == "fill")
                 {

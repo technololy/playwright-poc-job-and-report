@@ -202,7 +202,8 @@ public partial class MainPage : ContentPage
             {
                 TargetUrls = urls,
                 CvFilePath = _selectedCvPath,
-                AutoConsentCookies = AutoConsentSwitch.IsToggled
+                AutoConsentCookies = AutoConsentSwitch.IsToggled,
+                CustomInstructions = CustomInstructionsEditor.Text ?? ""
             };
 
             await _hubConnection.InvokeAsync("StartTask", selectedTaskName, payload);

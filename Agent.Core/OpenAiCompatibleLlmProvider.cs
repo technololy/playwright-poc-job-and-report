@@ -43,14 +43,24 @@ public class OpenAiCompatibleLlmProvider : ILlmProvider
                     }
                 }
             },
-            max_tokens = 500
+            max_tokens = 500,
+            options = new
+            {
+                num_ctx = 16384
+            }
         };
 
         var jsonPayload = JsonSerializer.Serialize(payload);
         var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
 
         var response = await _httpClient.PostAsync("chat/completions", content);
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            string errorBody = await response.Content.ReadAsStringAsync();
+            Console.WriteLine($"[LLM API ERROR]: {response.StatusCode}");
+            Console.WriteLine($"[LLM API RESPONSE BODY]: {errorBody}");
+            throw new HttpRequestException($"Response status code does not indicate success: {(int)response.StatusCode} ({response.StatusCode}). Body: {errorBody}");
+        }
 
         var responseString = await response.Content.ReadAsStringAsync();
         
