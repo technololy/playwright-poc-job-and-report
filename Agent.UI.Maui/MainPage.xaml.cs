@@ -15,21 +15,6 @@ public partial class MainPage : ContentPage
         InitializeComponent();
         _logger = logger;
 
-        string savedUrls = Preferences.Default.Get("LastUsedUrls", "");
-        string savedCvPath = Preferences.Default.Get("LastUsedCv", "");
-
-        if (!string.IsNullOrEmpty(savedUrls))
-        {
-            UrlsEditor.Text = savedUrls;
-        }
-
-        if (!string.IsNullOrEmpty(savedCvPath))
-        {
-            _selectedCvPath = savedCvPath;
-            CvPathLabel.Text = System.IO.Path.GetFileName(savedCvPath);
-            CvPathLabel.TextColor = Colors.White;
-        }
-
         _hubConnection = new HubConnectionBuilder()
             .WithUrl("http://localhost:5033/agentHub")
             .WithAutomaticReconnect()
@@ -62,10 +47,84 @@ public partial class MainPage : ContentPage
             _logger.LogInformation("Agent requested intervention: {Question}", question);
             string answer = await MainThread.InvokeOnMainThreadAsync(async () =>
             {
-                return await DisplayPromptAsync("AI Needs Help", question, "Submit", "Cancel");
+                return await DisplayAlertAsync("AI Needs Help", question, "Submit", "Cancel");
             });
             return answer ?? string.Empty;
         });
+    }
+
+    private Task<string> DisplayAlertAsync(string v1, string question, string v2, string v3)
+    {
+        return DisplayPromptAsync(v1, question, v2, v3);
+    }
+
+    protected override void OnAppearing()
+    {
+        base.OnAppearing();
+        RefreshHistoryUI();
+        AutoConsentSwitch.IsToggled = Preferences.Default.Get("AutoConsentCookies", true);
+    }
+
+    private void OnAutoConsentToggled(object sender, ToggledEventArgs e)
+    {
+        Preferences.Default.Set("AutoConsentCookies", e.Value);
+    }
+
+    private void RefreshHistoryUI()
+    {
+        var topUrls = HistoryManager.GetUrls().Take(3).ToList();
+        var topCvs = HistoryManager.GetCvs().Take(3).ToList();
+        
+        BindableLayout.SetItemsSource(TopUrlsLayout, topUrls);
+        BindableLayout.SetItemsSource(TopCvsLayout, topCvs);
+
+        // Auto-select top if empty
+        if (string.IsNullOrWhiteSpace(UrlsEditor.Text) && topUrls.Any())
+            UrlsEditor.Text = topUrls.First();
+
+        if (string.IsNullOrWhiteSpace(_selectedCvPath) && topCvs.Any())
+        {
+            _selectedCvPath = topCvs.First();
+            CvPathLabel.Text = System.IO.Path.GetFileName(_selectedCvPath);
+            CvPathLabel.TextColor = Colors.White;
+        }
+    }
+
+    private void OnTopUrlClicked(object sender, EventArgs e)
+    {
+        if (sender is Button btn && btn.CommandParameter is string url)
+        {
+            UrlsEditor.Text = url;
+        }
+    }
+
+    private void OnTopCvClicked(object sender, EventArgs e)
+    {
+        if (sender is Button btn && btn.CommandParameter is string cv)
+        {
+            _selectedCvPath = cv;
+            CvPathLabel.Text = System.IO.Path.GetFileName(cv);
+            CvPathLabel.TextColor = Colors.White;
+        }
+    }
+
+    private async void OnViewUrlHistoryClicked(object sender, EventArgs e)
+    {
+        var historyPage = new HistoryPage("URL");
+        historyPage.OnItemSelectedEvent += (url) => { UrlsEditor.Text = url; };
+        await Navigation.PushModalAsync(historyPage);
+    }
+
+    private async void OnViewCvHistoryClicked(object sender, EventArgs e)
+    {
+        var historyPage = new HistoryPage("CV");
+        historyPage.OnItemSelectedEvent += (cv) => 
+        { 
+            _selectedCvPath = cv;
+            CvPathLabel.Text = System.IO.Path.GetFileName(cv);
+            CvPathLabel.TextColor = Colors.White;
+        };
+        await Navigation.PushModalAsync(historyPage);
     }
 
     private async void OnSelectCvClicked(object sender, EventArgs e)
@@ -98,8 +157,19 @@ public partial class MainPage : ContentPage
         string selectedTaskName = TaskPicker.SelectedItem as string;
         if (string.IsNullOrEmpty(selectedTaskName)) return;
 
-        Preferences.Default.Set("LastUsedUrls", UrlsEditor.Text ?? "");
-        Preferences.Default.Set("LastUsedCv", _selectedCvPath ?? "");
+        // Save History
+        var urls = UrlsEditor.Text?.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList() ?? new List<string>();
+        if (urls.Count > 0)
+        {
+            foreach(var u in urls) HistoryManager.AddUrl(u);
+        }
+        
+        if (!string.IsNullOrWhiteSpace(_selectedCvPath))
+        {
+            HistoryManager.AddCv(_selectedCvPath);
+        }
+
+        RefreshHistoryUI();
 
         StartAgentButton.IsEnabled = false;
         StatusLabel.Text = $"Starting '{selectedTaskName}' in the background...";
@@ -111,8 +181,6 @@ public partial class MainPage : ContentPage
             {
                 await _hubConnection.StartAsync();
             }
-
-            var urls = UrlsEditor.Text?.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList() ?? new List<string>();
 
             if (urls.Count == 0)
             {
@@ -133,7 +201,8 @@ public partial class MainPage : ContentPage
             var payload = new AutomationPayload
             {
                 TargetUrls = urls,
-                CvFilePath = _selectedCvPath
+                CvFilePath = _selectedCvPath,
+                AutoConsentCookies = AutoConsentSwitch.IsToggled
             };
 
             await _hubConnection.InvokeAsync("StartTask", selectedTaskName, payload);

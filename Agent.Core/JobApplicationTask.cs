@@ -51,10 +51,13 @@ public class JobApplicationTask : IAutomationTask
             var perception = await _perceptionStrategy.PerceiveAsync(page);
 
             // 2. Build the System Prompt
+            string autoConsentInstruction = payload.AutoConsentCookies 
+                ? "If you see a cookie consent, privacy policy, or GDPR banner, you must always choose the action to 'Agree', 'Accept All', or close it to proceed to the main content.\n" 
+                : "";
+
             string systemPrompt = $@"You are an AI job application assistant navigating a web page.
 Analyze the screenshot and decide the next action to progress the job application.
-If you see a cookie consent, privacy policy, or GDPR banner, you must always choose the action to 'Agree', 'Accept All', or close it to proceed to the main content.
-
+{autoConsentInstruction}
 Here is the applicant's CV/Resume text to use for filling out forms:
 --- CV START ---
 {cvText}
