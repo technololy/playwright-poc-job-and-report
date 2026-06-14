@@ -17,7 +17,8 @@ public class PlaywrightEngine
         
         await using var browser = await playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
         {
-            Headless = true
+            Headless = false, // Changed so you can visibly see the browser executing!
+            SlowMo = 500 // Slows down Playwright operations by 500ms so you can actually watch it work
         });
 
         var context = await browser.NewContextAsync();

@@ -15,8 +15,23 @@ public partial class MainPage : ContentPage
         InitializeComponent();
         _logger = logger;
 
+        string savedUrls = Preferences.Default.Get("LastUsedUrls", "");
+        string savedCvPath = Preferences.Default.Get("LastUsedCv", "");
+
+        if (!string.IsNullOrEmpty(savedUrls))
+        {
+            UrlsEditor.Text = savedUrls;
+        }
+
+        if (!string.IsNullOrEmpty(savedCvPath))
+        {
+            _selectedCvPath = savedCvPath;
+            CvPathLabel.Text = System.IO.Path.GetFileName(savedCvPath);
+            CvPathLabel.TextColor = Colors.White;
+        }
+
         _hubConnection = new HubConnectionBuilder()
-            .WithUrl("http://localhost:5000/agentHub")
+            .WithUrl("http://localhost:5033/agentHub")
             .WithAutomaticReconnect()
             .Build();
 
@@ -67,7 +82,7 @@ public partial class MainPage : ContentPage
             {
                 _selectedCvPath = result.FullPath;
                 CvPathLabel.Text = result.FileName;
-                CvPathLabel.TextColor = Colors.Black;
+                CvPathLabel.TextColor = Colors.White;
             }
         }
         catch (Exception ex)
@@ -83,6 +98,9 @@ public partial class MainPage : ContentPage
         string selectedTaskName = TaskPicker.SelectedItem as string;
         if (string.IsNullOrEmpty(selectedTaskName)) return;
 
+        Preferences.Default.Set("LastUsedUrls", UrlsEditor.Text ?? "");
+        Preferences.Default.Set("LastUsedCv", _selectedCvPath ?? "");
+
         StartAgentButton.IsEnabled = false;
         StatusLabel.Text = $"Starting '{selectedTaskName}' in the background...";
         StatusLabel.TextColor = Colors.Blue;
@@ -95,6 +113,22 @@ public partial class MainPage : ContentPage
             }
 
             var urls = UrlsEditor.Text?.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList() ?? new List<string>();
+
+            if (urls.Count == 0)
+            {
+                await DisplayAlert("Validation Error", "Please provide at least one target URL.", "OK");
+                StartAgentButton.IsEnabled = true;
+                StatusLabel.Text = "Ready.";
+                return;
+            }
+
+            if (selectedTaskName == "Apply for Jobs" && string.IsNullOrWhiteSpace(_selectedCvPath))
+            {
+                await DisplayAlert("Validation Error", "Please select a CV (PDF) before starting the job application task.", "OK");
+                StartAgentButton.IsEnabled = true;
+                StatusLabel.Text = "Ready.";
+                return;
+            }
 
             var payload = new AutomationPayload
             {

@@ -19,7 +19,6 @@ public static class MauiProgram
         builder.Services.AddTransient<MainPage>();
 
 #if DEBUG
-        builder.Logging.AddConsole();
         builder.Logging.AddDebug();
 #endif
 

@@ -4,7 +4,7 @@ namespace Agent.UI.Maui;
 
 public partial class App : Application
 {
-    private Process _hostProcess;
+    private Process? _hostProcess;
 
 	public App()
 	{
